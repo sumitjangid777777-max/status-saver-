@@ -40,7 +40,9 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final int PICK_FOLDER = 1;
     private static final String START_PATH =
-            "primary:Android/media/com.whatsapp/WhatsApp/Media/.Statuses";
+            "primary:Android/media/com.whatsapp";
+    /** Statuses last 24 hours; anything much older is a leftover copy. */
+    private static final long MAX_AGE_MS = 48L * 60 * 60 * 1000;
 
     private final ExecutorService worker = Executors.newFixedThreadPool(3);
     private final LruCache<String, Bitmap> thumbs = new LruCache<String, Bitmap>(16 * 1024 * 1024) {
@@ -104,7 +106,7 @@ public class MainActivity extends Activity {
         emptyText.setGravity(Gravity.CENTER);
         emptyText.setPadding(0, 0, 0, pad);
         empty.addView(emptyText);
-        TextView choose = Ui.button(this, "Select status folder", true);
+        TextView choose = Ui.button(this, "Select WhatsApp folder", true);
         choose.setOnClickListener(v -> pickFolder());
         empty.addView(choose);
         body.addView(empty, new FrameLayout.LayoutParams(-1, -1));
@@ -175,8 +177,9 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         if (request != PICK_FOLDER || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri tree = data.getData();
-        if (!DocumentsContract.getTreeDocumentId(tree).endsWith(".Statuses")) {
-            Toast.makeText(this, "Please select the folder named .Statuses", Toast.LENGTH_LONG).show();
+        String picked = DocumentsContract.getTreeDocumentId(tree);
+        if (!(picked.endsWith(".Statuses") || picked.contains("Android/media/com.whatsapp"))) {
+            Toast.makeText(this, "Please select the com.whatsapp folder inside Android/media", Toast.LENGTH_LONG).show();
             return;
         }
         getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -196,21 +199,8 @@ public class MainActivity extends Activity {
             List<Status> found = new ArrayList<>();
             try {
                 Uri tree = Uri.parse(saved);
-                Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
-                        tree, DocumentsContract.getTreeDocumentId(tree));
-                String[] columns = {
-                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                        DocumentsContract.Document.COLUMN_MIME_TYPE,
-                        DocumentsContract.Document.COLUMN_LAST_MODIFIED};
-                try (Cursor c = getContentResolver().query(children, columns, null, null, null)) {
-                    while (c != null && c.moveToNext()) {
-                        String mime = c.getString(2);
-                        if (mime == null || !(mime.startsWith("image/") || mime.startsWith("video/"))) continue;
-                        found.add(new Status(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)),
-                                c.getString(1), mime, c.getLong(3)));
-                    }
-                }
+                String top = DocumentsContract.getTreeDocumentId(tree);
+                scan(tree, top, top.endsWith(".Statuses"), 0, found);
             } catch (RuntimeException e) {
                 // Folder removed or permission withdrawn: show the empty screen.
             }
@@ -223,6 +213,37 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Looks for every .Statuses folder, including the ones used by a second WhatsApp account. */
+    private void scan(Uri tree, String folderId, boolean isStatusFolder, int depth, List<Status> found) {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, folderId);
+        String[] columns = {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED};
+        long oldest = System.currentTimeMillis() - MAX_AGE_MS;
+        try (Cursor c = getContentResolver().query(children, columns, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                String id = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                if (name == null || mime == null) continue;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    boolean wanted = name.equals(".Statuses") || name.equals("Media")
+                            || name.equals("accounts") || name.startsWith("WhatsApp")
+                            || name.matches("\\d+");
+                    if (!isStatusFolder && wanted && depth < 5) {
+                        scan(tree, id, name.equals(".Statuses"), depth + 1, found);
+                    }
+                } else if (isStatusFolder && c.getLong(3) >= oldest
+                        && (mime.startsWith("image/") || mime.startsWith("video/"))) {
+                    found.add(new Status(DocumentsContract.buildDocumentUriUsingTree(tree, id),
+                            name, mime, c.getLong(3)));
+                }
+            }
+        }
+    }
+
     private void filter() {
         shown.clear();
         for (Status s : all) if (s.isVideo() == videos) shown.add(s);
@@ -232,8 +253,9 @@ public class MainActivity extends Activity {
         videosTab.setTextColor(videos ? Color.BLACK : Color.WHITE);
         adapter.notifyDataSetChanged();
         empty.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
-        emptyText.setText("1. Open WhatsApp and view some statuses.\n2. Tap the button below and "
-                + "allow access to the .Statuses folder.\n3. Come back here to save them.");
+        emptyText.setText("No new statuses found.\n\n1. Open WhatsApp and view some statuses.\n"
+                + "2. Tap the button below and select the folder Android > media > com.whatsapp.\n"
+                + "3. Come back here to save them.");
     }
 
     private void open(Status s) {

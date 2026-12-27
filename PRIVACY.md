@@ -1,7 +1,7 @@
 # Status Keeper privacy policy
 Effective date: [DATE]. Developer: [YOUR NAME]. Contact: [YOUR EMAIL].
 
-Status Keeper reads only the folder you select, and saves copies on your phone. We do not upload,
+Status Keeper reads only the status files inside the folder you select, and saves copies on your phone. We do not upload,
 collect or store your photos or videos.
 
 The app shows ads with Google AdMob. Google may collect and share data such as IP address,
